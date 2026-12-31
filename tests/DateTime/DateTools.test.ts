@@ -4,14 +4,22 @@ import moment from 'moment';
 window.moment = moment;
 // end-snippet
 
-import { datesAreIdentical, getDateFormat, hasTime, momentWithFormat, preserveTime } from 'DateTime/DateTools';
+import {
+    datesAreIdentical,
+    getDateFormat,
+    hasTime,
+    momentWithFormat,
+    parseTypedDateForDisplayUsingFutureDate,
+    parseTypedDateForSaving,
+    preserveTime,
+} from 'DateTime/DateTools';
 import { TaskRegularExpressions } from 'Task/TaskRegularExpressions';
 import {
     expectDateComparesAfter,
     expectDateComparesBefore,
     expectDateComparesEqual,
 } from '../CustomMatchers/CustomMatchersForSorting';
-import { withTimezone } from '../TestingTools/DateTestHelpers';
+import { withLocale, withTimezone } from '../TestingTools/DateTestHelpers';
 
 const dateFormat = TaskRegularExpressions.dateFormat;
 const dateTimeFormat = TaskRegularExpressions.dateTimeFormat;
@@ -284,6 +292,141 @@ describe('preserveTime', () => {
             expect(hasTime(result)).toBe(true);
             expect(result.format(dateTimeFormat)).toBe('2026-11-01 01:30');
             expect(result.utcOffset()).toBe(-240);
+        });
+    });
+});
+
+describe('parsing typed dates', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-26')); // a Thursday
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    // Inputs whose meaning depends neither on the moment locale, nor on the 'Only future dates' setting.
+    const typedDates: Array<[string, string | null]> = [
+        ['today', '2026-11-26'],
+        ['tomorrow', '2026-11-27'],
+        ['yesterday', '2026-11-25'],
+        ['Thursday', '2026-11-26'],
+        ['Saturday', '2026-11-28'],
+        ['next friday', '2026-12-04'],
+        ['in 2 weeks', '2026-12-10'],
+        ['5 Nov 2026', '2026-11-05'],
+        ['2026-11-05', '2026-11-05'],
+        ['27/11/2026', '2026-11-27'], // 27 cannot be a month, so this is unambiguous
+        ['garbage', null],
+    ];
+
+    // Inputs whose meaning depends on the 'Only future dates' setting, which is the forwardDate parameter.
+    const typedDatesAffectedByForwardDate: Array<[string, string | null, string | null]> = [
+        // input, expected without forwardDate, expected with forwardDate
+        ['Wednesday', '2026-11-25', '2026-12-02'],
+        ['Monday', '2026-11-23', '2026-11-30'],
+        // chrono only accepts a bare '10 days' or '2 weeks' with forwardDate; without it, 'in 10 days' is needed.
+        ['10 days', null, '2026-12-06'],
+        ['2 weeks', null, '2026-12-10'],
+        ['6 oct', '2026-10-06', '2027-10-06'],
+        ['25 Nov', '2026-11-25', '2027-11-25'],
+    ];
+
+    function savedAs(input: string, forwardDate: boolean) {
+        return parseTypedDateForSaving(input, forwardDate)?.format('YYYY-MM-DD') ?? null;
+    }
+
+    function displayedAs(input: string, forwardOnly: boolean) {
+        return parseTypedDateForDisplayUsingFutureDate('due', input, forwardOnly);
+    }
+
+    function invalidIfNull(expected: string | null) {
+        return expected ?? '<i>invalid due date</i>';
+    }
+
+    describe.each(['en', 'en-gb', 'de', 'ja'])('in moment locale %s', (locale) => {
+        describe.each([false, true])('with forwardDate=%s', (forwardDate) => {
+            it.each(typedDates)("'%s' should be saved as %s", (input, expected) => {
+                withLocale(locale, () => {
+                    expect(savedAs(input, forwardDate)).toBe(expected);
+                });
+            });
+
+            it.each(typedDates)("'%s' should be displayed as %s", (input, expected) => {
+                withLocale(locale, () => {
+                    expect(displayedAs(input, forwardDate)).toBe(invalidIfNull(expected));
+                });
+            });
+        });
+
+        it.each(typedDatesAffectedByForwardDate)(
+            "'%s' should be saved as %s, or %s with forwardDate",
+            (input, expectedWithout, expectedWith) => {
+                withLocale(locale, () => {
+                    expect(savedAs(input, false)).toBe(expectedWithout);
+                    expect(savedAs(input, true)).toBe(expectedWith);
+                });
+            },
+        );
+
+        it.each(typedDatesAffectedByForwardDate)(
+            "'%s' should be displayed as %s, or %s with forwardOnly",
+            (input, expectedWithout, expectedWith) => {
+                withLocale(locale, () => {
+                    expect(displayedAs(input, false)).toBe(invalidIfNull(expectedWithout));
+                    expect(displayedAs(input, true)).toBe(invalidIfNull(expectedWith));
+                });
+            },
+        );
+
+        it('should treat empty input as no date', () => {
+            withLocale(locale, () => {
+                expect(parseTypedDateForSaving('', false)).toBeNull();
+                expect(parseTypedDateForDisplayUsingFutureDate('due', '', false)).toBe('<i>no due date</i>');
+            });
+        });
+    });
+
+    // '05/11/2026' is ambiguous: it could be 5 November or 11 May.
+    describe("an ambiguous numeric date such as '05/11/2026'", () => {
+        function expectSavedAndDisplayedAs(locale: string, expected: string) {
+            withLocale(locale, () => {
+                expect(parseTypedDateForSaving('05/11/2026', false)?.format('YYYY-MM-DD')).toBe(expected);
+                expect(parseTypedDateForDisplayUsingFutureDate('due', '05/11/2026', false)).toBe(expected);
+            });
+        }
+
+        it('should be read as month-first in English (US)', () => {
+            expectSavedAndDisplayedAs('en', '2026-05-11');
+        });
+
+        // These two tests reproduce a known bug: the locale's day-month order is ignored.
+        it.fails('should be read as day-first in English (GB)', () => {
+            expectSavedAndDisplayedAs('en-gb', '2026-11-05');
+        });
+
+        it.fails('should be read as day-first in German', () => {
+            expectSavedAndDisplayedAs('de', '2026-11-05');
+        });
+    });
+
+    // Locales whose short date format starts with the year, such as 'YYYY-MM-DD' in Swedish.
+    describe.each(['sv', 'hu', 'ja', 'ko', 'zh-cn'])('in year-first moment locale %s', (locale) => {
+        it("a date typed in the locale's own short format should be saved and displayed correctly", () => {
+            withLocale(locale, () => {
+                const input = window.moment('2026-11-05').format('L');
+                expect(savedAs(input, false)).toBe('2026-11-05');
+                expect(displayedAs(input, false)).toBe('2026-11-05');
+            });
+        });
+
+        // Records that year-first locales are read month-first, as in English (US).
+        it("an ambiguous numeric date such as '05/11/2026' should be read as month-first", () => {
+            withLocale(locale, () => {
+                expect(savedAs('05/11/2026', false)).toBe('2026-05-11');
+                expect(displayedAs('05/11/2026', false)).toBe('2026-05-11');
+            });
         });
     });
 });
