@@ -6,7 +6,7 @@ kit-repo: codedpalette/fork-kit
 upstream: obsidian-tasks-group/obsidian-tasks            # owner/name
 mirror: main                # upstream's default branch (not kept in the fork)
 trunk: dev                  # our default branch: upstream plus our patches
-node: 22                    # setup-node version for verify and build
+node: 24                    # setup-node version for verify and build
 sync:
   source: release              # release | tag | tip
   tag-prefix: ''    # text before the version in upstream's tags, e.g. release-
